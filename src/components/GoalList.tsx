@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Archive, ArrowLeft, Calendar, Plus, Target, ArrowUpDown } from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import { readWithRetry } from '../lib/readWithRetry';
 import type { ArchivedGoal, Goal, GoalWithCount, Tally, TrackingPeriod } from '../types';
 import { defaultTrackingPeriod } from '../lib/trackingPeriod';
 import { TrackingPeriodModal } from './TrackingPeriodModal';
@@ -55,12 +56,11 @@ export function GoalList() {
     try {
       setLoading(true);
       setLoadError(false);
-      // GET enables Supabase's built-in retries for transient failures on reads.
-      const { data, error } = await supabase
+      const data = await readWithRetry(signal => supabase
         .rpc('get_goal_results', { p_archived: false }, { get: true })
-        .abortSignal(request.signal);
+        .retry(false)
+        .abortSignal(signal), request.signal);
       if (request.signal.aborted) return;
-      if (error) throw error;
       setGoals((data as GoalWithCount[]).map((goal, index) => ({
         ...goal, position: goal.position ?? index,
       })));
@@ -69,7 +69,10 @@ export function GoalList() {
       setLoadError(true);
       console.error('Error fetching data:', error);
     } finally {
-      if (!request.signal.aborted) setLoading(false);
+      if (!request.signal.aborted) {
+        goalsRequest.current = null;
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -80,9 +83,19 @@ export function GoalList() {
 
   useEffect(() => {
     if (!loadError) return;
-    const retryOnReconnect = () => void fetchGoals();
+    const retryOnReconnect = () => {
+      if (document.visibilityState === 'visible' && !goalsRequest.current) void fetchGoals();
+    };
     window.addEventListener('online', retryOnReconnect);
-    return () => window.removeEventListener('online', retryOnReconnect);
+    window.addEventListener('focus', retryOnReconnect);
+    window.addEventListener('pageshow', retryOnReconnect);
+    document.addEventListener('visibilitychange', retryOnReconnect);
+    return () => {
+      window.removeEventListener('online', retryOnReconnect);
+      window.removeEventListener('focus', retryOnReconnect);
+      window.removeEventListener('pageshow', retryOnReconnect);
+      document.removeEventListener('visibilitychange', retryOnReconnect);
+    };
   }, [loadError, fetchGoals]);
 
   const fetchTrackingPeriod = useCallback(async () => {
