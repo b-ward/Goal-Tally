@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Archive, ArrowLeft, Calendar, Plus, Target, ArrowUpDown } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { readWithRetry } from '../lib/readWithRetry';
+import { guestStore } from '../lib/guestStore';
 import type { ArchivedGoal, Goal, GoalWithCount, Tally, TrackingPeriod } from '../types';
 import { defaultTrackingPeriod } from '../lib/trackingPeriod';
 import { TrackingPeriodModal } from './TrackingPeriodModal';
@@ -10,7 +11,7 @@ import { HistoryModal } from './HistoryModal';
 import { GoalFormModal } from './GoalFormModal';
 import { useAuth } from '../lib/AuthContext';
 
-export function GoalList() {
+export function GoalList({ guest = false }: { guest?: boolean }) {
   const { user } = useAuth();
   const [goals, setGoals] = useState<GoalWithCount[]>([]);
   const [trackingPeriod, setTrackingPeriod] = useState<TrackingPeriod | null>(null);
@@ -56,6 +57,10 @@ export function GoalList() {
     try {
       setLoading(true);
       setLoadError(false);
+      if (guest) {
+        setGoals(guestStore.goals());
+        return;
+      }
       const data = await readWithRetry(signal => supabase
         .rpc('get_goal_results', { p_archived: false }, { get: true })
         .retry(false)
@@ -74,7 +79,7 @@ export function GoalList() {
         setLoading(false);
       }
     }
-  }, []);
+  }, [guest]);
 
   useEffect(() => {
     void fetchGoals();
@@ -102,6 +107,10 @@ export function GoalList() {
     setPeriodLoading(true);
     setPeriodError(false);
     try {
+      if (guest) {
+        setTrackingPeriod(guestStore.read()?.period ?? null);
+        return;
+      }
       const { data, error } = await supabase.rpc('get_goal_tracking_period', {}, { get: true });
       if (error) throw error;
       setTrackingPeriod(data as TrackingPeriod | null);
@@ -111,7 +120,7 @@ export function GoalList() {
     } finally {
       setPeriodLoading(false);
     }
-  }, []);
+  }, [guest]);
 
   useEffect(() => {
     void fetchTrackingPeriod();
@@ -150,8 +159,8 @@ export function GoalList() {
   }, []);
 
   useEffect(() => {
-    if (showArchive) void fetchArchive();
-  }, [showArchive, fetchArchive]);
+    if (showArchive && !guest) void fetchArchive();
+  }, [showArchive, fetchArchive, guest]);
 
   const handleArchive = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -212,6 +221,11 @@ export function GoalList() {
 
   const handleAddTally = async (goalId: string) => {
     try {
+      if (guest) {
+        guestStore.addTally(goalId);
+        setGoals(guestStore.goals());
+        return;
+      }
       setGoals(prev => prev.map(g => g.id === goalId ? { ...g, count: g.count + 1 } : g));
       const { error } = await supabase.from('tallies').insert([{ goal_id: goalId }]);
       if (error) {
@@ -226,6 +240,11 @@ export function GoalList() {
 
   const handleRemoveTally = async (goalId: string) => {
     try {
+      if (guest) {
+        guestStore.removeTally(goalId);
+        setGoals(guestStore.goals());
+        return;
+      }
       const { data, error: fetchError } = await supabase
         .from('tallies')
         .select('id')
@@ -259,6 +278,10 @@ export function GoalList() {
     setHistoryLoading(true);
     setIsHistoryModalOpen(true);
     try {
+      if (guest) {
+        setHistoryTallies(guestStore.history(goal.id));
+        return;
+      }
       const tallies: Tally[] = [];
       const pageSize = 200;
       for (let offset = 0; request === historyRequest.current; offset += pageSize) {
@@ -290,6 +313,14 @@ export function GoalList() {
   const handleSaveGoal = async (name: string, color: string, emoji: string, target: number | null) => {
     const fields = { name, color, emoji, target };
     try {
+      if (guest) {
+        guestStore.saveGoal(fields, editingGoal?.id);
+        setGoals(guestStore.goals());
+        if (selectedGoal?.id === editingGoal?.id) {
+          setSelectedGoal(prev => prev ? { ...prev, ...fields } : null);
+        }
+        return true;
+      }
       if (editingGoal) {
         const { error } = await supabase
           .from('goals')
@@ -322,6 +353,11 @@ export function GoalList() {
 
   const handleDeleteGoal = async (goalId: string) => {
     try {
+      if (guest) {
+        guestStore.deleteGoal(goalId);
+        setGoals(guestStore.goals());
+        return;
+      }
       const { error } = await supabase.from('goals').delete().eq('id', goalId);
       if (error) throw error;
       setGoals(prev => prev.filter(g => g.id !== goalId));
@@ -344,6 +380,18 @@ export function GoalList() {
   };
 
   const swapPositions = async (indexA: number, indexB: number) => {
+    if (guest) {
+      try {
+        const ids = goals.map(g => g.id);
+        [ids[indexA], ids[indexB]] = [ids[indexB], ids[indexA]];
+        guestStore.reorder(ids);
+        setGoals(guestStore.goals());
+      } catch (error) {
+        console.error('Error reordering guest goals:', error);
+        setActionError('Could not save the new goal order. Try again.');
+      }
+      return;
+    }
     const newGoals = [...goals];
     const goalA = newGoals[indexA];
     const goalB = newGoals[indexB];
@@ -379,7 +427,7 @@ export function GoalList() {
   return (
     <>
       {actionError && <p role="alert" className="mb-4 text-sm text-red-300">{actionError}</p>}
-      {showArchive ? (
+      {showArchive && !guest ? (
         <section aria-labelledby="archive-page-title" className="space-y-5">
           <a href="#" className="inline-flex items-center gap-2 rounded-md py-2 text-sm text-zinc-400 hover:text-white">
             <ArrowLeft size={16} aria-hidden="true" /> Back to Goals
@@ -537,9 +585,9 @@ export function GoalList() {
               <ArrowUpDown size={16} aria-hidden="true" />
               {isReordering ? 'Finish Reordering' : 'Reorder Goals'}
             </button>
-            <a href="#archive" className="flex items-center gap-1.5 rounded-full px-2 py-2 text-zinc-400 hover:bg-zinc-900 hover:text-white sm:px-3">
+            {!guest && <a href="#archive" className="flex items-center gap-1.5 rounded-full px-2 py-2 text-zinc-400 hover:bg-zinc-900 hover:text-white sm:px-3">
               <Archive size={16} aria-hidden="true" /> Archive
-            </a>
+            </a>}
             <button type="button" disabled={periodLoading}
               onClick={() => periodError ? void fetchTrackingPeriod() : setEditingPeriod(true)}
               aria-label={periodError ? 'Retry loading tracking period' : undefined}
@@ -611,6 +659,7 @@ export function GoalList() {
       </dialog>
 
       {editingPeriod && <TrackingPeriodModal
+        guest={guest}
         period={trackingPeriod ?? defaultTrackingPeriod()}
         onClose={() => setEditingPeriod(false)}
         onSave={period => { setTrackingPeriod(period); setEditingPeriod(false); }}

@@ -1,14 +1,16 @@
 import { useState } from 'react';
 import type { TrackingPeriod } from '../types';
 import { supabase } from '../lib/supabase';
+import { guestStore } from '../lib/guestStore';
 
 interface TrackingPeriodModalProps {
+  guest?: boolean;
   period: TrackingPeriod;
   onSave: (period: TrackingPeriod) => void;
   onClose: () => void;
 }
 
-export function TrackingPeriodModal({ period, onSave, onClose }: TrackingPeriodModalProps) {
+export function TrackingPeriodModal({ period, onSave, onClose, guest = false }: TrackingPeriodModalProps) {
   const [draft, setDraft] = useState(period);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -19,6 +21,11 @@ export function TrackingPeriodModal({ period, onSave, onClose }: TrackingPeriodM
     setSaving(true);
     setError('');
     try {
+      if (guest) {
+        guestStore.savePeriod(draft);
+        onSave(draft);
+        return;
+      }
       const { error } = await supabase.rpc('save_goal_tracking_period', {
         p_start: draft.start_date,
         p_end: draft.end_date,
